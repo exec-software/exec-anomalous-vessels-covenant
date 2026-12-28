@@ -15,8 +15,9 @@ directory and the independently versioned
 [Covenant Plan rite](https://github.com/exec-software/exec-anomalous-rite-covenant-plan/tree/5564a8fc3f5db22d84c20db6a4c220ff3efa2808).
 The tested host has Bash 5, GNU coreutils, Git, util-linux, OpenSSL 3,
 Bubblewrap with unprivileged user namespaces, and a merged `/usr`.
-The bootstrap checks the rite's exact revision before building. Run
-these commands from the vessel checkout.
+The bootstrap checks the rite's Git pin and the hashes of the two
+consumed files. A Djinn source archive also works without Git metadata.
+Run these commands from the vessel checkout.
 
 ```bash
 export NIL_SDK=/absolute/path/to/sdk
@@ -27,9 +28,17 @@ scripts/prepare.sh
 ./covenant --help
 ```
 
-Inside the Anomalous root, the default rite path is `../../rite/covenant-plan`.
+Inside the Anomalous root or the paired source kit, skip the clone and
+checkout steps. The default rite path is `../../rite/covenant-plan`.
 The [Execute starter](https://github.com/exec-software/exec/tree/b1544f1ca078d34c90cca51ac9e07c5f2b9795e1)
 provides Djinn. Each repository owns its own version and source archive.
+
+## Publish a release
+
+[Create and sign a full or incremental release](docs/releasing.md) with
+`scripts/pack.sh`. A complete recipe pins every unit. The publisher can
+inherit unchanged rows from a signed base and ships only new objects.
+Use `scripts/pack-manager.sh` to package Covenant's own two components.
 
 ## Check, apply and restore
 
@@ -95,8 +104,21 @@ collection, mutable-data migrations or native boot integration.
 
 ## Verification
 
+Run `scripts/test.sh` to exercise publishing, transaction failures and
+manager recovery. The compiler demo is an optional end-to-end check.
+
+- `tests/pack.sh` signs full and incremental catalogues and refuses invalid inputs.
+- `tests/transactions.sh` interrupts activation and checks recovery,
+  concurrent writers, bad signatures, stale approvals and damaged state.
 - `tests/self-update.sh` exercises manager upgrades and restores an earlier
   working pair after damage to the latest two workers.
+- `tests/anomalous.sh` uses `ANOMALOUS_ROOT` and a corresponding
+  `COVENANT_INSPECTOR` (the trusted Anomalous `xtask` executable) with
+  `jq` to exercise service ceilings without launching the image. Supply
+  `DAK_ROOT` to include an attended check through the hosted SDK. The
+  [console policy](examples/console-health) uses the optional final
+  `init` argument, an operator-provided executable mounted at `/inspector`.
+  See [ADR 0003](docs/adr/0003-program-inspection.md).
 - `tests/compiler-demo.sh ORIGINAL_SDK UPDATED_SDK` takes two trusted Linux
   SDKs with different compilers and the same interpreter. Its isolated
   health program compiles and runs a Ny fixture without the standard

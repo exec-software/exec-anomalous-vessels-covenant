@@ -19,6 +19,7 @@ object
       item is "covenant"
       item is "code"
       item is "docs"
+      item is "examples"
       item is "scripts"
       item is "tests"
       item is "nil.project.nildata"
@@ -33,7 +34,7 @@ object
       item is "./scripts/prepare.sh"
     end array
     test is an array
-      item is "./tests/self-update.sh"
+      item is "./scripts/test.sh"
     end array
   end object
 end object

@@ -69,6 +69,7 @@ exec_anomalous_vessels_covenant_health() {
         managed_review "$manager/generations/$selected" "$candidate"
     fi
     local -a bindings=(--dir /units --ro-bind "$store/health" /health)
+    if [[ -f $store/inspector ]]; then bindings+=(--ro-bind "$store/inspector" /inspector); fi
     local component
     for component in "$candidate"/*; do
         bindings+=(--ro-bind "$component" "/units/${component##*/}")

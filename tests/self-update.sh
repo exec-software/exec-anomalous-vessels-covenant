@@ -39,16 +39,15 @@ command_for init covenant stable linux-x86-64 "$work/pub" "$work/health"
 release() {
     local n=$1 code=$2 out=$work/r$1
     mkdir -p "$out/objects"
-    if [[ $n == 1 ]]; then cp "$planner" "$out/objects/$(sha "$planner")"; fi
     cp "$code" "$out/objects/$(sha "$code")"
     {
         printf 'covenant-1 covenant stable linux-x86-64 %s\n' "$n"
-        printf '%s v1 ny1 %s %s -\n' "$rite" "$(stat -c %s "$planner")" "$(sha "$planner")"
+        printf '%s v1-rc.1 ny1 %s %s -\n' "$rite" "$(stat -c %s "$planner")" "$(sha "$planner")"
         printf '%s v%s ny1 %s %s %s@ny1\n' "$vessel" "$n" "$(stat -c %s "$code")" "$(sha "$code")" "$rite"
     } > "$out/manifest"
     openssl pkeyutl -sign -rawin -inkey "$work/key" -in "$out/manifest" -out "$out/manifest.sig"
 }
-release 1 "$worker"
+"$root/scripts/pack-manager.sh" "$work/r1" "$work/key" 1 > "$work/package"
 command_for apply "$work/r1" "$(ticket check "$work/r1")" > "$work/activate"
 grep -Fxq "managed-review $(field active)" "$work/activate"
 first=$(field active)

@@ -59,19 +59,21 @@ chmod 700 "$work/health"
 openssl genpkey -algorithm ED25519 -out "$work/key.pem"
 openssl pkey -in "$work/key.pem" -pubout -out "$work/public.pem"
 release() {
-    local dir=$1 sequence=$2 sdk=$3 hash=$4
-    mkdir -p "$dir/objects"
-    cp -- "$sdk/nilcompiler" "$dir/objects/$hash"
+    local out=$1 sequence=$2 sdk=$3 input=$work/recipe-$2
+    local -a base=()
+    mkdir -p "$input"
+    cp -- "$sdk/nilcompiler" "$input/$compiler"
     if [[ $sequence == 1 ]]; then
-        cp -- "$sdk/nilinterpreter" "$dir/objects/$runtime"
+        cp -- "$sdk/nilinterpreter" "$input/$interpreter"
+    else
+        base=("$work/first")
     fi
     {
-        printf 'covenant-1 nilf stable linux-x86-64 %s\n' "$sequence"
-        printf '%s v%s nil1 %s %s %s@nil1\n' "$compiler" "$sequence" \
-            "$(stat -c %s "$dir/objects/$hash")" "$hash" "$interpreter"
-        printf '%s v1 nil1 %s %s -\n' "$interpreter" "$(stat -Lc %s "$old/nilinterpreter")" "$runtime"
-    } > "$dir/manifest"
-    openssl pkeyutl -sign -rawin -inkey "$work/key.pem" -in "$dir/manifest" -out "$dir/manifest.sig"
+        echo "covenant-1 nilf stable linux-x86-64 $sequence"
+        echo "$compiler v$sequence nil1 $interpreter@nil1"
+        echo "$interpreter v1 nil1 -"
+    } > "$input/recipe"
+    "$root/scripts/pack.sh" "$input" "$out" "$work/key.pem" "${base[@]}"
 }
 
 run() { "$cli" "$work/store" "$@"; }
@@ -91,8 +93,8 @@ verify() {
     cmp -- "$driver" "$old/nilinterpreter"
 }
 
-release "$work/first" 1 "$old" "$before"
-release "$work/second" 2 "$new" "$after"
+release "$work/first" 1 "$old"
+release "$work/second" 2 "$new"
 [[ ! -e $work/second/objects/$runtime ]] || fail "second release included an interpreter"
 run init nilf stable linux-x86-64 "$work/public.pem" "$work/health"
 initial=$(plan check "$work/first")

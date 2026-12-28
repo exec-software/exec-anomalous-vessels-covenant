@@ -1,0 +1,17 @@
+#!/bin/sh
+# Copyright (C) 2026 Execute Software
+# SPDX-License-Identifier: MIT
+# Narrow host policy for the console fixture. Never launch a candidate.
+set -eu
+image=/units/example-console
+test -f "$image"
+test "$(find /units -mindepth 1 -maxdepth 1 -printf x)" = x
+digest=$(sha256sum < "$image" | cut -c1-64)
+/inspector program-manifest-inspect "$image" console_write > /tmp/observed
+jq -es --arg digest "$digest" '
+    length == 1 and (.[0] |
+        .schema == 1 and .profile == 1 and .status == "host_policy_admitted" and
+        .executed == false and .ceiling == 1 and .required_services == 1 and
+        .granted_services == 1 and .surface == ["console_write"] and
+        .image_sha256 == $digest)
+' /tmp/observed >/dev/null

@@ -9,7 +9,7 @@ unset CDPATH ENV BASH_ENV
 fail() { printf 'covenant: %s\n' "$*" >&2; exit 1; }
 usage() {
     cat <<'HELP'
-Usage: covenant STORE init ENV CHANNEL PLATFORM ED25519_PUBLIC_PEM HEALTH
+Usage: covenant STORE init ENV CHANNEL PLATFORM ED25519_PUBLIC_PEM HEALTH [INSPECTOR]
        covenant STORE status | check [RELEASE] | resolve NAME [NAME ...]
        covenant STORE apply RELEASE APPROVED_PLAN
        covenant STORE rollback [--to RETAINED_HASH] [APPROVED_PLAN]
@@ -65,11 +65,19 @@ policy_for() {
     health_digest=$(hash_file "$p/health") || fail 'cannot measure health policy'
     digest_ok "$scope_digest" && digest_ok "$publisher_digest" && digest_ok "$health_digest" ||
         fail 'cannot measure policy'
-    printf '%s\n' "$scope_digest" "$publisher_digest" "$health_digest" | sha256sum | cut -c1-64
+    local -a parts=("$scope_digest" "$publisher_digest" "$health_digest")
+    if [[ -e $p/inspector || -L $p/inspector ]]; then
+        owned_file "$p/inspector" 500
+        local inspector_digest
+        inspector_digest=$(hash_file "$p/inspector") || fail 'cannot measure inspector'
+        digest_ok "$inspector_digest" || fail 'invalid inspector digest'
+        parts+=("$inspector_digest")
+    fi
+    printf '%s\n' "${parts[@]}" | sha256sum | cut -c1-64
 }
 
 if [[ $action == init ]]; then
-    (( $# == 5 )) || fail 'expected environment, channel, platform, publisher and health program'
+    (( $# == 5 || $# == 6 )) || fail 'expected scope, publisher, health program and optional inspector'
     id_ok "$1" && id_ok "$2" && id_ok "$3" || fail 'invalid scope'
     [[ ! -e $store && ! -L $store && -f $4 && ! -L $4 && -f $5 && ! -L $5 && -x $5 ]] ||
         fail 'need a new store and regular local policy inputs'
@@ -80,6 +88,11 @@ if [[ $action == init ]]; then
     openssl pkey -pubin -in "$incoming/publisher" -text -noout | grep -Fxq 'ED25519 Public-Key:' ||
         fail 'publisher must be Ed25519'
     install -m 500 -- "$5" "$incoming/health"
+    if (( $# == 6 )); then
+        [[ -f $6 && ! -L $6 && -x $6 ]] || fail 'expected a trusted program inspector'
+        install -m 500 -- "$6" "$incoming/inspector"
+        sync "$incoming/inspector"
+    fi
     installation=$(openssl rand -hex 32)
     digest_ok "$installation" || fail 'installation identity unavailable'
     printf '%s %s %s %s\n' "$1" "$2" "$3" "$installation" > "$incoming/scope"
