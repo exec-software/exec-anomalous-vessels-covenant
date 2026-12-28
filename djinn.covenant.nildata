@@ -1,0 +1,26 @@
+nildata 1
+object
+  schema is "djinn.project.v1"
+  name is "covenant"
+  version is "v1-rc.1"
+  tags is an array
+    item is "matrix"
+    item is "ny"
+  end array
+  areas is an array
+    item is "code"
+    item is "docs"
+    item is "logs"
+  end array
+  build is an object
+    driver is "project-unit"
+    versionFile is "version"
+    licenseFile is "license"
+    packageFiles is an array
+      item is "readme.md"
+    end array
+    output is "djinn-void"
+    install is "djinn-runtime"
+    inSourceDebug is "code"
+  end object
+end object

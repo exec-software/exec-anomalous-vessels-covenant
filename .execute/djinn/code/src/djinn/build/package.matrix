@@ -1,0 +1,208 @@
+!!! Copyright (C) MMVIII - MMXXVI Execute Software.  All rights reserved.
+
+!!! djinn.build — the project build and management surface.
+!!!
+!!! The CI dashboard's workhorse begins here: djinn builds, checks, tests, runs
+!!! and cleans a managed project, driving the NIL toolchain (nilbuild,
+!!! nilcompiler) directly through process execution — no shell wrapper, no hand
+!!! -off to a script that acquires a second implementation of everything.  Setup
+!!! hands off to Djinn, and from here Djinn owns the project.
+!!!
+!!! The toolchain is driven through nil.std.system.process: the compiler and the
+!!! project driver are run as bounded child processes (no shell, capped output,
+!!! a timeout so a hung build cannot hang the pipeline), and their exit code and
+!!! output are reported.  A build that fails is reported, not hidden — the
+!!! failure rule the hoard insists on: name the missing step and exit non-zero,
+!!! never print "ready" and then point at a tool that does not exist.
+!!!
+!!! Copyright (C) MMVIII - MMXXVI Execute Software.  All rights reserved.
+
+book djinn.build
+
+read everything from nil.std.system
+read everything from nil.std.system.process
+read everything from nil.std.security
+read everything from nil.std.text
+read everything from nil.std.core
+read everything from nil.std.collections
+read everything from nil.std.io
+read everything from djinn.paths
+
+!!! The default build timeout: ten minutes.  A build that has not finished in ten
+!!! minutes has hung or is pathological; the pipeline should not wait forever.
+constant BUILD_TIMEOUT_MS as number is 600000
+
+!!! --- Locating the toolchain ------------------------------------------------
+!!!
+!!! The SDK is found by the same capable-SDK rule djinn's own build uses: a
+!!! directory that merely exists is not an SDK.  The candidates are the NIL_SDK
+!!! environment override, the project's runtime nil-sdk, and the framework tree.
+!!! Each candidate is resolved to a nilbuild and a nilcompiler, and the first one
+!!! that has both wins.
+
+!!! Do not confuse a framework source directory named nilbuild with the driver.
+!!! Match executable and standard-library locations within the same layout.
+sdk-file receives path as text returns boolean begin paragraph
+    give (exists with path being path) and not (directory-exists with path being path)
+end paragraph
+
+public nilbuild-in receives sdk-root as text returns text begin paragraph
+    variable driver is combine with part1 being sdk-root, part2 being "nilbuild"
+    variable compiler is combine with part1 being sdk-root, part2 being "nilcompiler"
+    variable prelude is combine with part1 being sdk-root, part2 being "nilstd/prelude.ny"
+    when (sdk-file with path being driver) and (sdk-file with path being compiler) and (sdk-file with path being prelude) then
+        give driver
+    end when
+    set driver to combine with part1 being sdk-root, part2 being "build/bin/nilbuild"
+    set compiler to combine with part1 being sdk-root, part2 being "build/bin/nilcompiler"
+    set prelude to combine with part1 being sdk-root, part2 being "nilstd/src/prelude.ny"
+    when (sdk-file with path being driver) and (sdk-file with path being compiler) and (sdk-file with path being prelude) then
+        give driver
+    end when
+    give ""
+end paragraph
+
+public sdk-is-complete receives sdk-root as text returns boolean begin paragraph
+    give (nilbuild-in with sdk-root being sdk-root) does not equal ""
+end paragraph
+
+public find-sdk-root receives root as text returns text begin paragraph
+    value sdk-setting is get-environment-variable with name being "NIL_SDK"
+    when sdk-setting.is-some with nothing then
+        value selected is sdk-setting.unwrap with nothing
+        when selected does not equal "" then
+            when sdk-is-complete with sdk-root being selected then give selected end when
+            give ""
+        end when
+    end when
+    value runtime is area-path with root being root, area being "djinn-runtime"
+    variable locations as array of text is []
+    append (combine with part1 being runtime, part2 being "nil-sdk/bin") to locations
+    append (combine with part1 being runtime, part2 being "nil-sdk") to locations
+    append (combine with part1 being (parent with path being root), part2 being "exec-nil-framework") to locations
+    repeat for each location in locations
+        when sdk-is-complete with sdk-root being location then give location end when
+    end repeat
+    give ""
+end paragraph
+
+!!! --- Locating the project manifest -----------------------------------------
+!!!
+!!! The buildable project carries a nil.project.nildata manifest.  It lives where
+!!! the project's source lives: at the project root, or in the code area
+!!! (.execute/djinn/code for the tool itself, .execute/code for a managed
+!!! project's source).  The first one that exists wins.
+public find-manifest-dir receives root as text returns text begin paragraph
+    variable candidates as array of text is []
+    append root to candidates
+    append (combine with part1 being root, part2 being ".execute/code") to candidates
+    append (combine with part1 being root, part2 being "code") to candidates
+    append (combine with part1 being root, part2 being ".execute/djinn/code") to candidates
+    repeat for each candidate in candidates
+        variable manifest as text is combine with part1 being candidate, part2 being "nil.project.nildata"
+        when (exists with path being manifest) and not (directory-exists with path being manifest) then
+            give candidate
+        end when
+    end repeat
+    give ""
+end paragraph
+
+!!! --- Running the toolchain -------------------------------------------------
+!!!
+!!! Run a toolchain command (nilbuild build, nilbuild test, ...) as a bounded
+!!! child process and report what happened.  The output is the child's combined
+!!! stdout and stderr; the exit code is nilbuild's.  A child that cannot be
+!!! started or that overruns the timeout is an error, named plainly.
+public run-toolchain receives nilbuild as text, sdk-root as text, project-dir as text,
+                              action as text, first-arg as number returns number begin paragraph
+    variable full-args as array of text is [action]
+    append "--project" to full-args
+    append (combine with part1 being project-dir, part2 being "nil.project.nildata") to full-args
+    append "--sdk" to full-args
+    append sdk-root to full-args
+    !!! Keep application arguments on the program side of the driver separator.
+    variable i is first-arg
+    when i is less than (arg_count with nothing) then
+        append "--" to full-args
+        when (arg with index being i) equals "--" then set i to i plus 1 end when
+        repeat while i is less than (arg_count with nothing)
+            append (arg with index being i) to full-args
+            set i to i plus 1
+        end repeat
+    end when
+    variable result is nil.std.system.process::run with nilbuild, full-args, BUILD_TIMEOUT_MS
+    when result.is-error with nothing then
+        say ("djinn: " plus result.unwrap_error with nothing)
+        give 1
+    end when
+    variable outcome is result.unwrap with nothing
+    !!! Report the child's output so the pipeline (and CI) sees what happened.
+    when outcome.stdout does not equal "" then
+        say outcome.stdout
+    end when
+    when outcome.stderr does not equal "" then
+        say outcome.stderr
+    end when
+    give outcome.exit_code
+end paragraph
+
+!!! nilbuild has no clean subcommand. Retain Djinn's local cleanup route.
+public clean-run returns number begin paragraph
+    variable root is (find-project-root with nothing)
+    when root equals "" then
+        say "djinn clean: no project root found"
+        give 1
+    end when
+    !!! The build output lives in the project's build directory (the manifest's
+    !!! outputDirectory, conventionally "build" under the code area).  Remove it.
+    variable build-dir as text is combine with part1 being root, part2 being ".execute/djinn/code/build"
+    when directory-exists with path being build-dir then
+        variable removed is nil.std.io::delete with path being build-dir
+        when removed.is-error with nothing then
+            say ("djinn clean: could not remove " plus build-dir)
+            give 1
+        end when
+        say ("djinn clean: removed " plus build-dir)
+        give 0
+    end when
+    say "djinn clean: nothing to clean (no build directory)"
+    give 0
+end paragraph
+
+!!! Both "djinn test" and the original "djinn build test" select test.
+!!! Every NIL verb resolves the same application manifest and SDK.
+public build-command-run returns number begin paragraph
+    variable action is arg with index being 0
+    variable first as number is 1
+    when action equals "build" and (arg_count with nothing) is greater than 1 then
+        set action to arg with index being 1
+        set first to 2
+    end when
+    when action does not equal "run" then
+        when (arg_count with nothing) does not equal first or
+             (action does not equal "build" and action does not equal "check" and
+              action does not equal "test" and action does not equal "clean") then
+            say "usage: djinn [build] build|check|test|run|clean [run: -- ARG...]"
+            give 1
+        end when
+    end when
+    when action equals "clean" then give (clean-run with nothing) end when
+    value root is find-project-root with nothing
+    when root equals "" then
+        say "djinn: no project root found (no .execute/ above the cwd)"
+        give 1
+    end when
+    value folder is find-manifest-dir with root being root
+    when folder equals "" then
+        say "djinn: no nil.project.nildata found"
+        give 1
+    end when
+    value sdk is find-sdk-root with root being root
+    when sdk equals "" then
+        say "djinn: set NIL_SDK to an SDK with nilbuild, nilcompiler and nilstd"
+        give 1
+    end when
+    value driver is nilbuild-in with sdk-root being sdk
+    give run-toolchain with nilbuild being driver, sdk-root being sdk, project-dir being folder,
+                            action being action, first-arg being first
+end paragraph
