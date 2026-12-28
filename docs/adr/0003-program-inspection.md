@@ -32,7 +32,12 @@ for a running guest remains with the OS broker and kernel.
 ## Verification
 
 Run `tests/anomalous.sh` as described in the [guide](../../readme.md#verification).
-It checks refusal under an empty ceiling and the valid console-only case.
+The split workspace supplies `crates/program-manifest/fixtures/console.nil`.
+An older workspace without that unit uses `crates/anomalous-program-manifest`.
+Both layouts must supply the same pinned bytes. Initialize the program
+manifest unit before testing a split checkout.
+
+The test checks refusal under an empty ceiling and the valid console-only case.
 It signs an invalid replacement and verifies that the host keeps generation
 one. With `DAK_ROOT` set, also test the attended approval and replay checks
 for that exact candidate through the staged Dimension kit.

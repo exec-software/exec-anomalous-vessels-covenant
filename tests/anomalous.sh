@@ -8,7 +8,10 @@ unset COVENANT_MANAGER
 root=$(cd "$(dirname "$0")/.." && pwd -P)
 tool=${COVENANT_INSPECTOR:?Set COVENANT_INSPECTOR to the Anomalous xtask executable}
 source_root=${ANOMALOUS_ROOT:?Set ANOMALOUS_ROOT to the matching checked-out source}
-fixture=$source_root/crates/anomalous-program-manifest/fixtures/console.nil
+fixture=$source_root/crates/program-manifest/fixtures/console.nil
+if [[ ! -e $source_root/crates/program-manifest ]]; then
+    fixture=$source_root/crates/anomalous-program-manifest/fixtures/console.nil
+fi
 [[ $(sha256sum < "$fixture" | cut -c1-64) == 05486be07bb08311bc25f26f8566bf1d1d6e932b6d70cfef0d5b5525f40b45dd ]]
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
