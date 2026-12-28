@@ -4,7 +4,6 @@ object
   name is "covenant"
   version is "v1-rc.1"
   tags is an array
-    item is "matrix"
     item is "ny"
   end array
   areas is an array
@@ -17,10 +16,25 @@ object
     versionFile is "version"
     licenseFile is "license"
     packageFiles is an array
+      item is "covenant"
+      item is "code"
+      item is "docs"
+      item is "examples"
+      item is "scripts"
+      item is "tests"
+      item is "nil.project.nildata"
       item is "readme.md"
+      item is "contributors.md"
+      item is "notice.md"
     end array
     output is "djinn-void"
     install is "djinn-runtime"
     inSourceDebug is "code"
+    command is an array
+      item is "./scripts/prepare.sh"
+    end array
+    test is an array
+      item is "./scripts/test.sh"
+    end array
   end object
 end object

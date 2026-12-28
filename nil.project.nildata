@@ -1,0 +1,7 @@
+nildata 1
+object
+  schema is "nil.project.v1"
+  name is "covenant"
+  entry is "code/main.ny"
+  outputDirectory is "build"
+end object

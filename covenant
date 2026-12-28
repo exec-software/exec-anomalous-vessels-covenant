@@ -1,0 +1,292 @@
+#!/usr/bin/env bash
+# Copyright (C) 2026 Execute Software
+# SPDX-License-Identifier: MIT
+# Linux host adapter. Ny owns graph validation and the durable state transition.
+set -euo pipefail
+umask 077
+export LC_ALL=C PATH=/usr/bin:/bin
+unset CDPATH ENV BASH_ENV
+fail() { printf 'covenant: %s\n' "$*" >&2; exit 1; }
+usage() {
+    cat <<'HELP'
+Usage: covenant STORE init ENV CHANNEL PLATFORM ED25519_PUBLIC_PEM HEALTH [INSPECTOR]
+       covenant STORE status | check [RELEASE] | resolve NAME [NAME ...]
+       covenant STORE apply RELEASE APPROVED_PLAN
+       covenant STORE rollback [--to RETAINED_HASH] [APPROVED_PLAN]
+
+Check reads a signed local release. Apply verifies the digest printed by
+check. Rollback alone previews the retained generation. Supply the new
+digest to restore it. Run as the owner of a private store.
+HELP
+}
+if [[ ${1:-} == --help ]]; then usage; exit 0; fi
+(( $# >= 2 )) || { usage >&2; exit 2; }
+root=$(cd -- "$(dirname -- "$0")" && pwd -P)
+sdk=${NIL_SDK:?Set NIL_SDK to an absolute Linux SDK directory}
+vm=$sdk/nilinterpreter
+worker=$root/build/covenant.nil
+rite=${COVENANT_PLAN:-$root/build/covenant-plan.nil}
+[[ $vm == /* && -x $vm && -f $worker && -f $rite ]] || fail 'build the vessel and plan rite first'
+ny() { "$vm" --no-ai --strict-bounds "$worker" -- "$@"; }
+graph() { "$vm" --no-ai --strict-bounds "$rite" -- "$@"; }
+id_ok() { [[ $1 =~ ^[a-z][a-z0-9-]{0,63}$ ]]; }
+digest_ok() { [[ $1 =~ ^[0-9a-f]{64}$ ]]; }
+hash_file() { sha256sum < "$1" | cut -d' ' -f1; }
+owned_dir() {
+    [[ -d $1 && ! -L $1 && -O $1 && $(stat -c %a -- "$1") == 700 ]] ||
+        fail 'expected a private owner-only directory'
+}
+owned_file() {
+    [[ -f $1 && ! -L $1 && -O $1 && $(stat -c %a:%h -- "$1") == "$2:1" ]] ||
+        fail 'unexpected file owner, mode, type or links'
+}
+# Ancestors and local policy are host-owned. Never adopt a foreign store.
+[[ -n $1 && $1 != / && ! -L $1 && $1 != *$'\n'* ]] || fail 'invalid store'
+store=$(realpath -m -- "$1")
+action=$2
+shift 2
+work=$(mktemp -d /tmp/covenant.XXXXXXXX)
+incoming=
+cleanup() {
+    rm -rf -- "$work"
+    if [[ -n $incoming ]]; then rm -rf -- "$incoming"; fi
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM HUP
+
+policy_for() {
+    local p=$1
+    owned_file "$p/scope" 600
+    owned_file "$p/publisher" 600
+    owned_file "$p/health" 500
+    local scope_digest publisher_digest health_digest
+    scope_digest=$(hash_file "$p/scope") || fail 'cannot measure scope'
+    publisher_digest=$(hash_file "$p/publisher") || fail 'cannot measure key'
+    health_digest=$(hash_file "$p/health") || fail 'cannot measure health policy'
+    digest_ok "$scope_digest" && digest_ok "$publisher_digest" && digest_ok "$health_digest" ||
+        fail 'cannot measure policy'
+    local -a parts=("$scope_digest" "$publisher_digest" "$health_digest")
+    if [[ -e $p/inspector || -L $p/inspector ]]; then
+        owned_file "$p/inspector" 500
+        local inspector_digest
+        inspector_digest=$(hash_file "$p/inspector") || fail 'cannot measure inspector'
+        digest_ok "$inspector_digest" || fail 'invalid inspector digest'
+        parts+=("$inspector_digest")
+    fi
+    printf '%s\n' "${parts[@]}" | sha256sum | cut -c1-64
+}
+
+if [[ $action == init ]]; then
+    (( $# == 5 || $# == 6 )) || fail 'expected scope, publisher, health program and optional inspector'
+    id_ok "$1" && id_ok "$2" && id_ok "$3" || fail 'invalid scope'
+    [[ ! -e $store && ! -L $store && -f $4 && ! -L $4 && -f $5 && ! -L $5 && -x $5 ]] ||
+        fail 'need a new store and regular local policy inputs'
+    parent=$(dirname -- "$store")
+    incoming=$(mktemp -d "$parent/.covenant.XXXXXXXX")
+    mkdir "$incoming"/{objects,generations}
+    openssl pkey -pubin -in "$4" -pubout -out "$incoming/publisher"
+    openssl pkey -pubin -in "$incoming/publisher" -text -noout | grep -Fxq 'ED25519 Public-Key:' ||
+        fail 'publisher must be Ed25519'
+    install -m 500 -- "$5" "$incoming/health"
+    if (( $# == 6 )); then
+        [[ -f $6 && ! -L $6 && -x $6 ]] || fail 'expected a trusted program inspector'
+        install -m 500 -- "$6" "$incoming/inspector"
+        sync "$incoming/inspector"
+    fi
+    installation=$(openssl rand -hex 32)
+    digest_ok "$installation" || fail 'installation identity unavailable'
+    printf '%s %s %s %s\n' "$1" "$2" "$3" "$installation" > "$incoming/scope"
+    policy=$(policy_for "$incoming")
+    ny init "$incoming/head" "$policy"
+    sync "$incoming"/{publisher,scope,health,objects,generations} "$incoming"
+    mv -nT -- "$incoming" "$store"
+    [[ ! -d $incoming ]] || fail 'store already exists'
+    incoming=
+    sync "$parent"
+    printf 'initialized %s %s %s\n' "$1" "$2" "$3"
+    exit 0
+fi
+
+owned_dir "$store"
+# Lock the stable directory, never the selector inode which is replaced.
+exec 9<"$store"
+flock -n 9 || fail 'another transaction owns the store'
+owned_dir "$store/objects"
+owned_dir "$store/generations"
+owned_file "$store/head" 600
+policy=$(policy_for "$store")
+read -r environment channel platform installation < "$store/scope"
+id_ok "$environment" && id_ok "$channel" && id_ok "$platform" && digest_ok "$installation" || fail 'invalid stored scope'
+head=$(ny show "$store/head" "$policy")
+read -r _ _ generation highest active history receipt <<< "$head"
+previous=${history%%,*}
+if [[ $action == rollback && ${1:-} == --to ]]; then
+    digest_ok "${2:-}" && [[ ,$history, == *",$2,"* ]] || fail 'not a retained generation'
+    previous=$2
+    shift 2
+fi
+case "$action:$#" in
+    status:0) printf 'environment %s %s %s\ngeneration %s\nactive %s\nprevious %s\nretained %s\nhighest %s\nreceipt %s\n' \
+                  "$environment" "$channel" "$platform" "$generation" "$active" "$previous" "$history" "$highest" "$receipt"; exit 0 ;;
+    resolve:*) (( $# > 0 && $# <= 128 )) || fail 'expected 1 to 128 component names'
+               for name do id_ok "$name" || fail 'invalid component name'; done ;;
+    check:0|check:1|apply:2|rollback:0|rollback:1) ;;
+    *) usage >&2; exit 2 ;;
+esac
+
+signature() {
+    [[ $(stat -c %s -- "$2") == 64 ]] || fail 'invalid release signature length'
+    openssl pkeyutl -verify -rawin -pubin -inkey "$3/publisher" -in "$1" -sigfile "$2" >/dev/null ||
+        fail 'release signature refused'
+}
+scope() {
+    local magic env ch arch seq
+    read -r magic env ch arch seq < "$1"
+    [[ $magic == covenant-1 && $env == "$environment" && $ch == "$channel" && $arch == "$platform" ]] ||
+        fail 'release scope mismatch'
+}
+# Each release directory contains just two private control files and a
+# direct, exact relative link for every signed component. No archive unpack.
+validate_tree() {
+    local home=$1 digest=$2 dir name version abi bytes sha needs count=0
+    dir=$home/generations/$digest
+    owned_dir "$dir"
+    owned_file "$dir/.manifest" 600
+    owned_file "$dir/.signature" 600
+    [[ $(hash_file "$dir/.manifest") == "$digest" ]] || fail 'generation manifest changed'
+    signature "$dir/.manifest" "$dir/.signature" "$home"
+    graph verify "$dir/.manifest" >/dev/null
+    while read -r name version abi bytes sha needs; do
+        if (( count++ == 0 )); then continue; fi
+        [[ -L $dir/$name && $(readlink -- "$dir/$name") == "../../objects/$sha" ]] ||
+            fail "invalid binding for $name"
+        owned_file "$home/objects/$sha" 500
+        [[ $(stat -c %s "$home/objects/$sha") == "$bytes" && $(hash_file "$home/objects/$sha") == "$sha" ]] ||
+            fail "damaged component $name"
+    done < "$dir/.manifest"
+    [[ $(find "$dir" -mindepth 1 -maxdepth 1 -printf x | wc -c) -eq $((count+1)) ]] ||
+        fail 'unexpected files in generation'
+}
+
+if [[ $action == resolve || ( $action == check && $# == 0 ) ]]; then
+    [[ $active != - ]] || fail 'no active generation'
+    validate_tree "$store" "$active"
+    dir=$store/generations/$active
+    scope "$dir/.manifest"
+    if [[ $action == resolve ]]; then
+        for name do [[ -L $dir/$name ]] || fail 'component not installed'; done
+        for name do printf '%s\n' "$dir/$name"; done
+    else
+        printf 'verified generation %s\n' "$generation"
+        cat "$dir/.manifest"
+    fi
+    exit 0
+fi
+
+current=-
+if [[ $active != - ]]; then current=$store/generations/$active/.manifest; fi
+approved=
+if [[ $action == rollback ]]; then
+    [[ $previous != - ]] || fail 'no retained generation'
+    target=$previous
+    validate_tree "$store" "$target"
+    proposal=$store/generations/$target/.manifest
+    scope "$proposal"
+    if [[ -f $current && ! -L $current && $(hash_file "$current") == "$active" ]]; then
+        graph rollback "$current" "$proposal"
+    else
+        # The trusted selector identifies the fallback even if an active
+        # manager lost its manifest. Do not parse damaged current content.
+        printf 'rollback from damaged generation %s to %s\n' "$active" "$target"
+        cat "$proposal"
+    fi
+    operation=rollback
+    if (( $# == 1 )); then approved=$1; fi
+else
+    release=$1
+    [[ -d $release && ! -L $release ]] || fail 'expected a release directory'
+    release=$(realpath -e -- "$release")
+    proposal=$work/manifest
+    target=$(ny ingest "$release" manifest 65536 - "$proposal")
+    ny ingest "$release" manifest.sig 64 - "$work/signature" >/dev/null
+    signature "$proposal" "$work/signature" "$store"
+    graph verify "$proposal" >/dev/null
+    scope "$proposal"
+    if [[ $active != - ]]; then
+        validate_tree "$store" "$active"
+        scope "$current"
+        if [[ $active == "$target" && $action == check ]]; then
+            printf 'current generation %s\n' "$generation"
+            exit 0
+        fi
+    fi
+    graph plan "$current" "$proposal"
+    operation=update
+    if [[ $action == apply ]]; then approved=$2; fi
+fi
+read -r _ _ _ _ sequence < "$proposal"
+plan=$(ny preview "$store/head" "$policy" "$operation" "$target" "$sequence")
+digest_ok "$plan" || fail 'invalid plan'
+printf 'scope %s %s %s\ngeneration %s\nrelease %s\n' "$environment" "$channel" "$platform" "$generation" "$target"
+
+# The operator reviews a full signed closure. A cache hit never authorizes
+# different bytes. The candidate is built from this exact private snapshot.
+if [[ $operation == update ]]; then
+    if [[ $action == apply ]]; then
+        [[ $approved == "$plan" ]] || fail 'plan changed or approval missing'
+        incoming=$(mktemp -d "$store/generations/.stage.XXXXXXXX")
+        cp "$proposal" "$incoming/.manifest"
+        cp "$work/signature" "$incoming/.signature"
+    fi
+    total=0
+    first=yes
+    declare -A seen=()
+    while read -r name version abi size sha needs; do
+        if [[ $first == yes ]]; then first=no; continue; fi
+        object=$store/objects/$sha
+        if [[ -e $object || -L $object ]]; then
+            owned_file "$object" 500
+            [[ $(stat -c %s "$object") == "$size" && $(hash_file "$object") == "$sha" ]] ||
+                fail "cached object failed verification for $name"
+        elif [[ ! -v seen[$sha] ]]; then
+            total=$((total+size))
+            output=-
+            if [[ $action == apply ]]; then output=$incoming/.object; fi
+            ny ingest "$release" "objects/$sha" "$size" "$sha" "$output" >/dev/null
+            if [[ $action == apply ]]; then
+                chmod 500 "$output"
+                sync "$output"
+                mv -nT "$output" "$object"
+                [[ ! -e $output ]] || fail 'object publication raced'
+            fi
+        elif [[ ${seen[$sha]} != "$size" ]]; then fail 'inconsistent object size'
+        fi
+        seen[$sha]=$size
+        if [[ $action == apply ]]; then ln -s "../../objects/$sha" "$incoming/$name"; fi
+    done < "$proposal"
+    printf 'required-bytes %s\n' "$total"
+fi
+printf 'plan %s\n' "$plan"
+if [[ $action == check || ( $action == rollback && $# == 0 ) ]]; then exit 0; fi
+[[ $approved == "$plan" ]] || fail 'plan changed or approval missing'
+
+dir=$store/generations/$target
+if [[ $operation == update ]]; then
+    sync "$store/objects" "$incoming/.manifest" "$incoming/.signature" "$incoming"
+    if [[ ! -e $dir && ! -L $dir ]]; then
+        mv -nT "$incoming" "$dir"
+        [[ ! -d $incoming ]] || fail 'generation publication raced'
+        incoming=
+    fi
+    sync "$store/generations"
+    validate_tree "$store" "$target"
+fi
+
+# Host-provisioned health policy and managed Ny code run without network,
+# store access, desktop sockets, home directories or inherited credentials.
+source "$root/scripts/isolation.sh"
+exec_anomalous_vessels_covenant_health "$dir"
+validate_tree "$store" "$target"
+[[ $(policy_for "$store") == "$policy" ]] || fail 'policy changed'
+ny commit "$store/head" "$policy" "$operation" "$target" "$sequence" "$approved" >/dev/null
+printf 'activated generation %s %s\n' "$((generation+1))" "$target"
