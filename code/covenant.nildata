@@ -4,7 +4,7 @@ object
   id is "org.anomalous.covenant"
   title is "Covenant"
   by is "Execute Software"
-  version is "v1-rc.1"
+  version is "v2"
   description is "Check a package environment and review a change to its active generation."
   modules is an array
     item is an object
