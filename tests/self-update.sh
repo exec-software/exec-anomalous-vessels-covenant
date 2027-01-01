@@ -13,6 +13,11 @@ cli=$root/covenant
 vessel=exec-anomalous-vessels-covenant
 rite=exec-anomalous-rite-covenant-plan
 worker=$root/build/covenant.nil
+# Fixture release sequences start at 1. Give each replacement a distinct
+# package version even when the installed worker has already rolled to v2.
+installed=$(<"$root/version")
+[[ $installed =~ ^v([1-9][0-9]*)$ ]]
+first_version=${BASH_REMATCH[1]}
 planner=${COVENANT_PLAN:-$root/build/covenant-plan.nil}
 sha() { sha256sum < "$1" | cut -d' ' -f1; }
 command_for() { "$cli" "$store" "$@"; }
@@ -43,7 +48,7 @@ release() {
     {
         printf 'covenant-1 covenant stable linux-x86-64 %s\n' "$n"
         printf '%s v1-rc.1 ny1 %s %s -\n' "$rite" "$(stat -c %s "$planner")" "$(sha "$planner")"
-        printf '%s v%s ny1 %s %s %s@ny1\n' "$vessel" "$n" "$(stat -c %s "$code")" "$(sha "$code")" "$rite"
+        printf '%s v%s ny1 %s %s %s@ny1\n' "$vessel" "$((first_version + n - 1))" "$(stat -c %s "$code")" "$(sha "$code")" "$rite"
     } > "$out/manifest"
     openssl pkeyutl -sign -rawin -inkey "$work/key" -in "$out/manifest" -out "$out/manifest.sig"
 }
@@ -58,7 +63,9 @@ refuse resolve "$vessel" absent
 # A correctly signed but nonfunctional replacement cannot disable its own recovery.
 printf 'broken worker' > "$work/bad"
 release 2 "$work/bad"
-refuse apply "$work/r2" "$(ticket check "$work/r2")"
+approval=$(ticket check "$work/r2")
+[[ $approval =~ ^[0-9a-f]{64}$ ]]
+refuse apply "$work/r2" "$approval"
 [[ $(field active) == "$first" ]]
 for n in 3 4; do
     # Compile a separately identifiable compatible build. The selector
